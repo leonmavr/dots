@@ -71,6 +71,16 @@ Non-interactively (installs everything that is missing):
 bash bootstrap/installers/install.sh --yes
 ```
 
+Before changing anything, a real install run mirrors the modified files/directories to
+`/tmp/dots-backup-<uid>`. If you dislike the result:
+
+```bash
+bash bootstrap/installers/install.sh --revert
+```
+
+Revert undoes the most recent install run; the backup is replaced on the next
+run. Binaries already placed in `~/.local/bin` are left alone.
+
 Or bootstrap a fresh machine with one command (clones into `~/.local/share/dots`):
 
 ```bash

@@ -16,10 +16,17 @@
 # Usage:
 #   ./install.sh [--dry-run]
 #   ./install.sh [--yes | --dry-run]
+#   ./install.sh --revert
 #
 # Options:
 #   --yes         Apply the default selection without opening the UI.
 #   --dry-run     Show the plan and exit without changing anything.
+#   --revert      Restore the backup taken before the last install.
+#
+# Backup:
+#   Before changing anything, ~/.config and the shell/Git/GDB files managed by
+#   the post-install step are mirrored to /tmp/dots-backup-<uid>.
+#   --revert restores that snapshot.
 #
 # Keys:
 #   Up/Down, k/j   Move
@@ -42,9 +49,11 @@ CONFIG_SOURCE_ROOT="$REPO_ROOT/.config"
 CONFIG_DEST_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}"
 LOCAL_BIN="$HOME/.local/bin"
 POST_INSTALL="$SCRIPT_DIR/post_install/post_install.sh"
+BACKUP_DIR="/tmp/dots-backup-${UID}"
 
 DRY_RUN=0
 ASSUME_YES=0
+REVERT=0
 
 ### Glyphs and styles
 
@@ -572,6 +581,113 @@ run_ui() {
     ui_stop
 }
 
+### Backup / revert
+#
+# Before a real install run, mirror the parts of the environment the installer
+# may overwrite into /tmp. --revert restores that snapshot.
+
+backup_targets() {
+    local i
+
+    # The installer copies config directories here (and tool installers such as
+    # ranger/sxiv write into it), so snapshot the whole tree.
+    printf '%s\n' "$CONFIG_DEST_ROOT"
+
+    for i in "${!R_KIND[@]}"; do
+        [[ ${R_KIND[i]} == post ]] || continue
+        ((R_ENABLED[i] && R_CHECKED[i])) || continue
+        printf '%s\n' \
+            "$HOME/.bashrc" \
+            "$HOME/.bash" \
+            "$HOME/.gitconfig" \
+            "$HOME/.git-completion.bash" \
+            "$HOME/.gdbinit"
+    done
+}
+
+# Refuse to touch a backup path that is not a directory owned by this user
+# (guards against pre-created symlinks in /tmp on shared machines).
+backup_dir_is_ours() {
+    [[ -d $BACKUP_DIR && ! -L $BACKUP_DIR && -O $BACKUP_DIR ]]
+}
+
+create_backup() {
+    local index=0 target
+    local -a targets=()
+
+    mapfile -t targets < <(backup_targets)
+
+    if [[ -e $BACKUP_DIR || -L $BACKUP_DIR ]] && ! backup_dir_is_ours; then
+        printf 'Error: refusing to reuse %s (not a directory owned by you).\n' \
+            "$BACKUP_DIR" >&2
+        return 1
+    fi
+
+    rm -rf -- "$BACKUP_DIR"
+    if ! mkdir -p -- "$BACKUP_DIR/files" || ! backup_dir_is_ours; then
+        printf 'Error: cannot create backup directory: %s\n' "$BACKUP_DIR" >&2
+        return 1
+    fi
+    chmod 700 -- "$BACKUP_DIR" || return 1
+
+    {
+        printf '# dots bootstrap backup\n'
+        printf '# date: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    } >"$BACKUP_DIR/manifest"
+
+    for target in "${targets[@]}"; do
+        [[ -n $target && $target == /* && $target != / ]] || continue
+
+        if [[ -e $target || -L $target ]]; then
+            if ! cp -a -- "$target" "$BACKUP_DIR/files/$index"; then
+                printf 'Error: backup failed for %s\n' "$target" >&2
+                return 1
+            fi
+            printf 'present\t%s\t%s\n' "$index" "$target" >>"$BACKUP_DIR/manifest"
+        else
+            printf 'absent\t-\t%s\n' "$target" >>"$BACKUP_DIR/manifest"
+        fi
+        index=$((index + 1))
+    done
+}
+
+revert_backup() {
+    local state index target source
+
+    if ! backup_dir_is_ours || [[ ! -f $BACKUP_DIR/manifest ]]; then
+        printf 'No backup found at %s.\n' "$BACKUP_DIR" >&2
+        printf 'Run the installer first; it creates the backup automatically.\n' >&2
+        return 1
+    fi
+
+    while IFS=$'\t' read -r -u 3 state index target; do
+        [[ -n $state && $state != '#'* ]] || continue
+        [[ $target == /* && $target != / ]] || {
+            printf 'Skipping invalid backup entry: %s\n' "$target" >&2
+            continue
+        }
+
+        if [[ $state == present ]]; then
+            source="$BACKUP_DIR/files/$index"
+            if [[ ! -e $source && ! -L $source ]]; then
+                printf 'Error: backup copy missing for %s\n' "$target" >&2
+                return 1
+            fi
+            rm -rf -- "$target" || return 1
+            mkdir -p -- "$(dirname -- "$target")" || return 1
+            cp -a -- "$source" "$target" || return 1
+            printf '  restored %s\n' "$(pretty_path "$target")"
+        elif [[ -e $target || -L $target ]]; then
+            rm -rf -- "$target" || return 1
+            printf '  removed  %s (did not exist before the install)\n' \
+                "$(pretty_path "$target")"
+        fi
+    done 3<"$BACKUP_DIR/manifest"
+
+    printf '\nReverted to the state before the last install.\n'
+    printf 'Backup kept at %s\n' "$BACKUP_DIR"
+}
+
 ### Plan / execution
 
 show_plan() {
@@ -624,6 +740,14 @@ show_plan() {
 
 run_plan() {
     local i failures=0 ran=0
+
+    if ! create_backup; then
+        printf '%sBackup failed; aborting without changes.%s\n' \
+            "$C_RED" "$C_RESET" >&2
+        return 1
+    fi
+    printf '%sBackup:%s %s (undo with --revert)\n\n' \
+        "$C_BOLD" "$C_RESET" "$BACKUP_DIR"
 
     for i in "${!R_KIND[@]}"; do
         [[ ${R_KIND[i]} == tool ]] || continue
@@ -689,7 +813,11 @@ Interactive installer for the dotfiles bootstrap.
 
   --yes         Apply the default selection without opening the UI.
   --dry-run     Show what would be installed and exit without changing anything.
+  --revert      Restore the state from before the last install.
   -h, --help    Show this help.
+
+Before changing anything, ~/.config and the shell/Git/GDB files managed by the
+post-install step are mirrored to ${BACKUP_DIR}. Use --revert to undo.
 
 Keys: Up/Down move, Enter/Space toggle, a select all,
       y apply, q or Esc leave without applying.
@@ -704,6 +832,9 @@ while (($# > 0)); do
         --yes)
             ASSUME_YES=1
             ;;
+        --revert)
+            REVERT=1
+            ;;
         -h | --help)
             usage
             exit 0
@@ -716,6 +847,16 @@ while (($# > 0)); do
     esac
     shift
 done
+
+if ((REVERT)) && ((DRY_RUN || ASSUME_YES)); then
+    printf 'Error: --revert cannot be combined with --yes or --dry-run.\n' >&2
+    exit 1
+fi
+
+if ((REVERT)); then
+    revert_backup
+    exit $?
+fi
 
 ### Main
 
