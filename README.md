@@ -63,24 +63,20 @@ bash bootstrap/installers/install.sh
 bash bootstrap/installers/install.sh --dry-run   # show the plan only
 ```
 
-###### ⚠ `--all` (OR ANY OVERWRITE OF AN EXISTING `~/.config`) WILL REPLACE YOUR LOCAL CONFIG! RUN IT RESPONSIBLY. ⚠
+###### ⚠ SELECTING ROWS THAT ALREADY EXIST (e.g. a `~/.config/<name>`) WILL OVERWRITE YOUR LOCAL CONFIG! RUN IT RESPONSIBLY. ⚠
 
-Non-interactively:
+Non-interactively (installs everything that is missing):
 
 ```bash
-bash bootstrap/installers/install.sh --all --yes
-bash bootstrap/installers/install.sh --only ranger,fzf,post_install --yes
+bash bootstrap/installers/install.sh --yes
 ```
-
-Include `post_install` in `--only` when you want `PATH` and the shell hooks
-wired up.
 
 Or bootstrap a fresh machine with one command (clones into `~/.local/share/dots`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/leonmavr/dots/master/bootstrap/bootstrap.sh | bash
 # unattended:
-curl -fsSL https://raw.githubusercontent.com/leonmavr/dots/master/bootstrap/bootstrap.sh | bash -s -- --all --yes
+curl -fsSL https://raw.githubusercontent.com/leonmavr/dots/master/bootstrap/bootstrap.sh | bash -s -- --yes
 ```
 
 Pinned versions live in `bootstrap/installers/versions.conf`; bump them there.

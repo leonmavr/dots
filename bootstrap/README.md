@@ -7,8 +7,7 @@ This directory contains scripts or tools to port the dotfiles in a new machine.
 ```bash
 bash installers/install.sh                 # interactive picker
 bash installers/install.sh --dry-run       # preview the plan
-bash installers/install.sh --all --yes     # unattended install
-bash installers/install.sh --only ranger,fzf,post_install --yes
+bash installers/install.sh --yes           # unattended install of missing items
 ```
 
 Or, from a fresh machine, let `bootstrap.sh` clone the repository first:

@@ -3,7 +3,7 @@
 # One-command bootstrap for the dotfiles.
 #
 #   curl -fsSL https://raw.githubusercontent.com/leonmavr/dots/master/bootstrap/bootstrap.sh | bash
-#   curl -fsSL .../bootstrap.sh | bash -s -- --all --yes
+#   curl -fsSL .../bootstrap.sh | bash -s -- --yes
 #
 # The repository is cloned into DOTS_DIR (or updated if it already exists),
 # then the interactive installer takes over.
