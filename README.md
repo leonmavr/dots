@@ -178,25 +178,18 @@ LaTeX.
 
 ### :large_orange_diamond: Misc
 
-#### Signatures (`signature_insert`)
+#### Signatures
 
-Transparent PNG signatures are stored encrypted in `.bash/scripts/signatures.tar.gz.gpg` (the decrypted `signatures/` folder is gitignored).
+When PDFs need to be signed, it's a pain to scan/print and sign them manually.
+`signature_insert` command will allow you to copy a signature image in
+the clipboard. Transparent PNG signatures are stored encrypted in `.bash/scripts/signatures.tar.gz.gpg`.
 
 **First-time setup on a new machine** (prompts for your GPG passphrase once, then stays unlocked locally):
 
 ```bash
 GPG_PRIV_KEY=
 gpg --import "$GPG_PRIV_KEY"
-signature_insert
-```
-
-**Usage** (copies a random signature to clipboard + `/tmp/signature.png`):
-
-```bash
-signature_insert                # random signature
-signature_insert --width 200    # resize by width (aspect ratio locked)
-signature_insert --height 80    # resize by height (aspect ratio locked)
-signature_insert 05             # specific signature number
+signature_insert # optional: %02d or --width <px>
 ```
 
 If you ever add or remove signatures locally, re-encrypt before pushing:
