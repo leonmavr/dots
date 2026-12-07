@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# Copies one random transparent PNG signature to the clipboard (Wayland & X11)
+# and exports it to /tmp/signature.png.
+#
+# Portable & GitHub-safe:
+#   - Only `signatures.tar.gz.gpg` is tracked in git (`signatures/` is gitignored).
+#   - On a new machine (or when `signatures.tar.gz.gpg` is updated via git pull),
+#     the first run decrypts `signatures.tar.gz.gpg` into `signatures/` ONCE
+#     using your GPG private key and records the archive hash.
+#   - Every subsequent run uses the local decrypted `signatures/` directly
+#     without ever asking for your GPG passphrase again.
+#
+# Usage:
+#   signature_insert                          # random signature, original size
+#   signature_insert 07                       # specific signature (sig_07.png)
+#   signature_insert --width 200              # resize to 200px wide (aspect ratio locked)
+#   signature_insert --height 80              # resize to 80px tall (aspect ratio locked)
+#   signature_insert --encrypt                # (re)encrypt signatures/ -> signatures.tar.gz.gpg
+#   signature_insert --decrypt                # force re-decrypt signatures.tar.gz.gpg -> signatures/
+#   signature_insert --quiet                  # suppress desktop notification
+
+set -euo pipefail
+
+# Resolve symlinks so SCRIPT_DIR always finds sibling files
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+SIG_DIR="$SCRIPT_DIR/signatures"
+ARCHIVE="$SCRIPT_DIR/signatures.tar.gz.gpg"
+STAMP_FILE="$SIG_DIR/.archive_sha256"
+STATE_FILE="${XDG_RUNTIME_DIR:-/tmp}/.last_signature_copied"
+EXPORT_PATH="/tmp/signature.png"
+GPG_RECIPIENT="${SIGNATURE_GPG_RECIPIENT:-8FBE0DEA77A752C0DAE21A934860670CFC72C77A}"
+
+QUIET=false
+SPECIFIC=""
+TARGET_WIDTH=""
+TARGET_HEIGHT=""
+MODE="insert"
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [NUMBER] [--width PX | --height PX] [--quiet]
+       $(basename "$0") --encrypt | --decrypt
+
+Copies a random (or specific) transparent signature PNG to the clipboard
+and exports it to $EXPORT_PATH.
+
+Options:
+  -w, --width PX    Resize to PX pixels wide (aspect ratio locked)
+  -H, --height PX   Resize to PX pixels tall (aspect ratio locked; ignored if --width is set)
+  -q, --quiet       Suppress desktop notification
+  --encrypt         Encrypt local signatures/*.png into signatures.tar.gz.gpg (uses public key, no passphrase)
+  --decrypt         Force decrypt signatures.tar.gz.gpg into local signatures/
+  -h, --help        Show this help message
+EOF
+}
+
+archive_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$ARCHIVE" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$ARCHIVE" | awk '{print $1}'
+  else
+    wc -c < "$ARCHIVE" | tr -d ' '
+  fi
+}
+
+encrypt_signatures() {
+  command -v gpg >/dev/null 2>&1 || { echo "Error: gpg is required to encrypt." >&2; exit 1; }
+  shopt -s nullglob
+  local pngs=("$SIG_DIR"/*.png)
+  shopt -u nullglob
+  if (( ${#pngs[@]} == 0 )); then
+    echo "Error: No PNG files in $SIG_DIR to encrypt." >&2
+    exit 1
+  fi
+
+  local tmp_archive="${ARCHIVE}.tmp.$$"
+  trap 'rm -f "$tmp_archive"' EXIT
+
+  tar -cz -C "$SIG_DIR" -- $(printf '%s\n' "${pngs[@]##*/}") \
+    | gpg --batch --yes --trust-model always --encrypt --recipient "$GPG_RECIPIENT" --output "$tmp_archive"
+
+  mv -f "$tmp_archive" "$ARCHIVE"
+  trap - EXIT
+
+  # Stamp the local decrypted folder so this machine won't re-prompt to decrypt what it just encrypted
+  archive_hash > "$STAMP_FILE"
+  echo "Encrypted ${#pngs[@]} signature(s) into $ARCHIVE (recipient: $GPG_RECIPIENT)"
+}
+
+decrypt_signatures() {
+  command -v gpg >/dev/null 2>&1 || { echo "Error: gpg is required to decrypt $ARCHIVE." >&2; exit 1; }
+  if [[ ! -f "$ARCHIVE" ]]; then
+    echo "Error: Encrypted archive not found at $ARCHIVE" >&2
+    exit 1
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/sig_decrypt.XXXXXX")"
+  trap 'rm -rf "$tmp_dir"' EXIT
+
+  echo "Decrypting $ARCHIVE (one-time GPG unlock)..." >&2
+  if ! gpg --decrypt "$ARCHIVE" | tar -xz -C "$tmp_dir"; then
+    echo "Error: GPG decryption failed. Make sure your private key is imported (gpg --import <private-key.gpg>)." >&2
+    exit 1
+  fi
+
+  mkdir -p "$SIG_DIR"
+  chmod 700 "$SIG_DIR"
+  rm -f "$SIG_DIR"/*.png
+  cp -f "$tmp_dir"/*.png "$SIG_DIR"/
+  chmod 600 "$SIG_DIR"/*.png
+  archive_hash > "$STAMP_FILE"
+  chmod 600 "$STAMP_FILE"
+
+  rm -rf "$tmp_dir"
+  trap - EXIT
+  echo "Decrypted signatures into $SIG_DIR (cached locally; you won't be asked again)." >&2
+}
+
+ensure_decrypted() {
+  shopt -s nullglob
+  local existing=("$SIG_DIR"/*.png)
+  shopt -u nullglob
+
+  if [[ -f "$ARCHIVE" ]]; then
+    local cur_hash saved_hash=""
+    cur_hash="$(archive_hash)"
+    [[ -f "$STAMP_FILE" ]] && saved_hash="$(<"$STAMP_FILE")"
+
+    # Decrypt once if no local PNGs exist yet OR if the git-tracked archive was updated
+    if (( ${#existing[@]} == 0 )) || [[ "$cur_hash" != "$saved_hash" ]]; then
+      decrypt_signatures
+    fi
+  elif (( ${#existing[@]} == 0 )); then
+    echo "Error: Neither $SIG_DIR/*.png nor $ARCHIVE exists." >&2
+    exit 1
+  fi
+}
+
+while (( $# > 0 )); do
+  case "$1" in
+    -q|--quiet)
+      QUIET=true
+      shift
+      ;;
+    -w|--width)
+      [[ $# -ge 2 ]] || { echo "Error: $1 requires a pixel value." >&2; exit 1; }
+      TARGET_WIDTH="$2"
+      shift 2
+      ;;
+    --width=*)
+      TARGET_WIDTH="${1#*=}"
+      shift
+      ;;
+    -H|--height)
+      [[ $# -ge 2 ]] || { echo "Error: $1 requires a pixel value." >&2; exit 1; }
+      TARGET_HEIGHT="$2"
+      shift 2
+      ;;
+    --height=*)
+      TARGET_HEIGHT="${1#*=}"
+      shift
+      ;;
+    --encrypt)
+      MODE="encrypt"
+      shift
+      ;;
+    --decrypt)
+      MODE="decrypt"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      SPECIFIC="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ "$MODE" == "encrypt" ]]; then
+  encrypt_signatures
+  exit 0
+fi
+
+if [[ "$MODE" == "decrypt" ]]; then
+  decrypt_signatures
+  exit 0
+fi
+
+# Validate numeric dimensions if provided; prefer --width when both are set
+if [[ -n "$TARGET_WIDTH" ]] && [[ ! "$TARGET_WIDTH" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --width must be a positive integer (got '$TARGET_WIDTH')." >&2
+  exit 1
+fi
+if [[ -n "$TARGET_HEIGHT" ]] && [[ ! "$TARGET_HEIGHT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --height must be a positive integer (got '$TARGET_HEIGHT')." >&2
+  exit 1
+fi
+if [[ -n "$TARGET_WIDTH" && -n "$TARGET_HEIGHT" ]]; then
+  TARGET_HEIGHT=""
+fi
+
+ensure_decrypted
+
+shopt -s nullglob
+FILES=("$SIG_DIR"/*.png)
+shopt -u nullglob
+
+if (( ${#FILES[@]} == 0 )); then
+  echo "Error: No signature PNG files found in $SIG_DIR" >&2
+  exit 1
+fi
+
+if [[ -n "$SPECIFIC" ]]; then
+  if [[ ! "$SPECIFIC" =~ ^[0-9]+$ ]]; then
+    echo "Error: Signature number must be numeric (got '$SPECIFIC')." >&2
+    exit 1
+  fi
+  NUM="$(printf '%02d' "$((10#$SPECIFIC))")"
+  CHOSEN="$SIG_DIR/sig_${NUM}.png"
+  if [[ ! -f "$CHOSEN" ]]; then
+    echo "Error: Signature $CHOSEN not found." >&2
+    exit 1
+  fi
+else
+  LAST=""
+  [[ -f "$STATE_FILE" ]] && LAST="$(<"$STATE_FILE")"
+
+  CANDIDATES=()
+  for f in "${FILES[@]}"; do
+    if (( ${#FILES[@]} > 1 )) && [[ "$f" == "$LAST" ]]; then
+      continue
+    fi
+    CANDIDATES+=("$f")
+  done
+
+  # Pure-bash random selection (no external `shuf` dependency)
+  CHOSEN="${CANDIDATES[RANDOM % ${#CANDIDATES[@]}]}"
+  printf '%s' "$CHOSEN" > "$STATE_FILE"
+fi
+
+# Export to /tmp/signature.png (resizing if --width or --height was specified)
+RESIZE_NOTE=""
+if [[ -n "$TARGET_WIDTH" || -n "$TARGET_HEIGHT" ]]; then
+  if [[ -n "$TARGET_WIDTH" ]]; then
+    GEOM="${TARGET_WIDTH}x"
+    RESIZE_NOTE=" (width=${TARGET_WIDTH}px)"
+  else
+    GEOM="x${TARGET_HEIGHT}"
+    RESIZE_NOTE=" (height=${TARGET_HEIGHT}px)"
+  fi
+
+  if command -v magick >/dev/null 2>&1; then
+    magick "$CHOSEN" -resize "$GEOM" "$EXPORT_PATH"
+  elif command -v convert >/dev/null 2>&1; then
+    convert "$CHOSEN" -resize "$GEOM" "$EXPORT_PATH"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$CHOSEN" "$EXPORT_PATH" "${TARGET_WIDTH:-0}" "${TARGET_HEIGHT:-0}" <<'PY'
+import sys
+from PIL import Image
+src, dst, tw, th = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+im = Image.open(src).convert("RGBA")
+w, h = im.size
+if tw > 0:
+    nw, nh = tw, max(1, round(h * tw / w))
+else:
+    nh, nw = th, max(1, round(w * th / h))
+im.resize((nw, nh), Image.Resampling.LANCZOS).save(dst, optimize=True)
+PY
+  else
+    echo "Error: Resizing requires ImageMagick (magick/convert) or python3 with Pillow." >&2
+    exit 1
+  fi
+else
+  cp -f "$CHOSEN" "$EXPORT_PATH"
+fi
+
+if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-copy >/dev/null 2>&1; then
+  wl-copy --type image/png < "$EXPORT_PATH"
+  BACKEND="wl-copy (Wayland)"
+elif [[ -n "${DISPLAY:-}" ]] && command -v xclip >/dev/null 2>&1; then
+  xclip -selection clipboard -t image/png -i "$EXPORT_PATH"
+  BACKEND="xclip (X11)"
+else
+  echo "Error: Neither wl-copy (Wayland) nor xclip (X11) is available." >&2
+  exit 1
+fi
+
+NAME="$(basename "$CHOSEN")"
+echo "Copied $NAME${RESIZE_NOTE} to clipboard via $BACKEND and exported to $EXPORT_PATH"
+
+if [[ "$QUIET" == false ]] && command -v notify-send >/dev/null 2>&1; then
+  notify-send -a "Signature" -i "$EXPORT_PATH" "Signature copied" "$NAME${RESIZE_NOTE} copied (Ctrl+V) & saved to $EXPORT_PATH" 2>/dev/null || true
+fi

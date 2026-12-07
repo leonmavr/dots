@@ -1,0 +1,3 @@
+# Plaintext decrypted signatures must never be committed to git;
+# only signatures.tar.gz.gpg is tracked.
+signatures/

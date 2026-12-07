@@ -176,6 +176,37 @@ LaTeX.
 
 ---
 
+### :large_orange_diamond: Misc
+
+#### Signatures (`signature_insert`)
+
+Transparent PNG signatures are stored encrypted in `.bash/scripts/signatures.tar.gz.gpg` (the decrypted `signatures/` folder is gitignored).
+
+**First-time setup on a new machine** (prompts for your GPG passphrase once, then stays unlocked locally):
+
+```bash
+GPG_PRIV_KEY=
+gpg --import "$GPG_PRIV_KEY"
+signature_insert
+```
+
+**Usage** (copies a random signature to clipboard + `/tmp/signature.png`):
+
+```bash
+signature_insert                # random signature
+signature_insert --width 200    # resize by width (aspect ratio locked)
+signature_insert --height 80    # resize by height (aspect ratio locked)
+signature_insert 05             # specific signature number
+```
+
+If you ever add or remove signatures locally, re-encrypt before pushing:
+
+```bash
+signature_insert --encrypt
+```
+
+---
+
 ### :large_orange_diamond: Demos
 
 ---
