@@ -1,0 +1,661 @@
+#!/usr/bin/env bash
+
+# vidshrink - Iteratively compress a video to a target size.
+#
+# Usage:
+#   vidshrink INPUT TARGET_SIZE [OPTIONS]
+#
+# Options:
+#   -o, --output FILE
+#   --no-audio
+#   --best-quality
+#   --max-attempts N
+#   --crf-start N
+#   --crf-step N
+#   --preset NAME
+#   -h, --help
+
+set -Eeuo pipefail
+
+PROGRAM="${0##*/}"
+
+# ---------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------
+
+CRF_START=18
+CRF_STEP=2
+CRF_INITIAL_MAX=26
+CRF_ABSOLUTE_MAX=46
+
+PRESET="medium"
+KEEP_AUDIO=1
+BEST_QUALITY=0
+MAX_ATTEMPTS=0
+
+INPUT=""
+TARGET_SIZE=""
+OUTPUT=""
+
+# ---------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------
+
+die() {
+    printf '\033[1;31mError:\033[0m %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '\n\033[1;36m==>\033[0m %s\n' "$*"
+}
+
+warn() {
+    printf '\033[1;33mWarning:\033[0m %s\n' "$*" >&2
+}
+
+usage() {
+    cat <<EOF
+Usage:
+  $PROGRAM INPUT TARGET_SIZE [OPTIONS]
+
+Arguments:
+  INPUT                    Input video
+  TARGET_SIZE              Maximum size: 25M, 500M, 1G, etc.
+
+Options:
+  -o, --output FILE        Output filename
+  --no-audio               Remove audio
+  --best-quality           Continue testing after meeting target
+  --max-attempts N         Maximum number of conversions
+  --crf-start N            Minimum starting CRF (default: 18)
+  --crf-step N             CRF increment (default: 2)
+  --preset NAME            x264 preset (default: medium)
+  -h, --help               Show this help
+
+Compression sequence:
+  1. Original resolution: estimated CRF through initial limit
+  2. 3/4 resolution
+  3. 1/2 resolution
+  4. 1/2 resolution: increase CRF toward 36
+  5. 1/4 resolution
+  6. 1/4 resolution: increase CRF toward 46
+  7. 1/6 resolution: final attempt
+
+By default, stops at the first successful conversion.
+EOF
+}
+
+# ---------------------------------------------------------
+# Unicode progress bar
+# ---------------------------------------------------------
+
+draw_progress() {
+    local percent=$1
+    local width=30
+    local filled=$((percent * width / 100))
+    local empty=$((width - filled))
+    local i
+
+    printf '\r['
+
+    for ((i = 0; i < filled; i++)); do
+        printf '%s' '■'
+    done
+
+    for ((i = 0; i < empty; i++)); do
+        printf '%s' '□'
+    done
+
+    printf '] %3d%%' "$percent"
+}
+
+# ---------------------------------------------------------
+# Estimate starting CRF from input bitrate and resolution
+# ---------------------------------------------------------
+
+estimate_crf() {
+    local video_bitrate=$1
+    local width=$2
+    local height=$3
+    local pixels=$((width * height))
+    local crf
+
+    # Unknown bitrate: use the configured starting value.
+    if [[ ! $video_bitrate =~ ^[0-9]+$ ]] ||
+       (( video_bitrate <= 0 )); then
+        printf '%s\n' "$CRF_START"
+        return
+    fi
+
+    # These thresholds are heuristics, not an exact
+    # reconstruction of the source video's original CRF.
+
+    if (( pixels >= 3840 * 2160 )); then
+        if (( video_bitrate > 20000000 )); then
+            crf=18
+        elif (( video_bitrate > 10000000 )); then
+            crf=22
+        elif (( video_bitrate > 5000000 )); then
+            crf=26
+        else
+            crf=30
+        fi
+
+    elif (( pixels >= 1920 * 1080 )); then
+        if (( video_bitrate > 10000000 )); then
+            crf=18
+        elif (( video_bitrate > 5000000 )); then
+            crf=22
+        elif (( video_bitrate > 2000000 )); then
+            crf=26
+        else
+            crf=30
+        fi
+
+    else
+        if (( video_bitrate > 5000000 )); then
+            crf=20
+        elif (( video_bitrate > 2000000 )); then
+            crf=24
+        elif (( video_bitrate > 800000 )); then
+            crf=28
+        else
+            crf=32
+        fi
+    fi
+
+    # --crf-start acts as a lower bound on the estimate.
+    (( crf < CRF_START )) && crf=$CRF_START
+
+    printf '%s\n' "$crf"
+}
+
+# ---------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------
+
+while (($#)); do
+    case "$1" in
+        -o|--output)
+            (($# >= 2)) || die "Missing output filename."
+            OUTPUT=$2
+            shift 2
+            ;;
+
+        --no-audio)
+            KEEP_AUDIO=0
+            shift
+            ;;
+
+        --best-quality)
+            BEST_QUALITY=1
+            shift
+            ;;
+
+        --max-attempts)
+            (($# >= 2)) || die "Missing attempt limit."
+            MAX_ATTEMPTS=$2
+            shift 2
+            ;;
+
+        --crf-start)
+            (($# >= 2)) || die "Missing CRF value."
+            CRF_START=$2
+            shift 2
+            ;;
+
+        --crf-step)
+            (($# >= 2)) || die "Missing CRF step."
+            CRF_STEP=$2
+            shift 2
+            ;;
+
+        --preset)
+            (($# >= 2)) || die "Missing preset name."
+            PRESET=$2
+            shift 2
+            ;;
+
+        -h|--help)
+            usage
+            exit 0
+            ;;
+
+        -*)
+            die "Unknown option: $1"
+            ;;
+
+        *)
+            if [[ -z $INPUT ]]; then
+                INPUT=$1
+            elif [[ -z $TARGET_SIZE ]]; then
+                TARGET_SIZE=$1
+            else
+                die "Unexpected argument: $1"
+            fi
+            shift
+            ;;
+    esac
+done
+
+[[ -n $INPUT ]] || {
+    usage
+    exit 1
+}
+
+[[ -n $TARGET_SIZE ]] || {
+    usage
+    exit 1
+}
+
+[[ -f $INPUT ]] || die "Input file not found: $INPUT"
+
+command -v ffmpeg >/dev/null ||
+    die "ffmpeg is not installed."
+
+command -v ffprobe >/dev/null ||
+    die "ffprobe is not installed."
+
+command -v numfmt >/dev/null ||
+    die "numfmt is not installed."
+
+[[ $CRF_START =~ ^[0-9]+$ ]] ||
+    die "--crf-start must be an integer."
+
+[[ $CRF_STEP =~ ^[1-9][0-9]*$ ]] ||
+    die "--crf-step must be a positive integer."
+
+(( CRF_START <= 51 )) ||
+    die "CRF must be between 0 and 51."
+
+if (( MAX_ATTEMPTS != 0 )); then
+    [[ $MAX_ATTEMPTS =~ ^[1-9][0-9]*$ ]] ||
+        die "--max-attempts must be a positive integer."
+fi
+
+INPUT=$(realpath -- "$INPUT")
+
+if [[ -z $OUTPUT ]]; then
+    OUTPUT="${INPUT%.*}_compressed.mp4"
+fi
+
+OUTPUT=$(realpath -m -- "$OUTPUT")
+
+[[ $OUTPUT != "$INPUT" ]] ||
+    die "Output must not overwrite the input."
+
+[[ ! -d $OUTPUT ]] ||
+    die "Output path is a directory."
+
+TARGET_BYTES=$(numfmt --from=iec "$TARGET_SIZE") ||
+    die "Invalid target size: $TARGET_SIZE"
+
+(( TARGET_BYTES > 0 )) ||
+    die "Target size must be greater than zero."
+
+# ---------------------------------------------------------
+# Probe input
+# ---------------------------------------------------------
+
+DURATION=$(
+    ffprobe -v error \
+        -show_entries format=duration \
+        -of default=noprint_wrappers=1:nokey=1 \
+        "$INPUT"
+)
+
+[[ -n $DURATION ]] ||
+    die "Could not determine video duration."
+
+DURATION_US=$(
+    awk -v d="$DURATION" \
+        'BEGIN { printf "%.0f", d * 1000000 }'
+)
+
+(( DURATION_US > 0 )) ||
+    die "Invalid video duration."
+
+ORIGINAL_BYTES=$(stat -c '%s' -- "$INPUT")
+
+VIDEO_INFO=$(
+    ffprobe -v error \
+        -select_streams v:0 \
+        -show_entries stream=codec_name,width,height,bit_rate \
+        -of default=noprint_wrappers=1 \
+        "$INPUT"
+)
+
+SOURCE_CODEC=$(awk -F= '$1=="codec_name" {print $2}' <<< "$VIDEO_INFO")
+SOURCE_WIDTH=$(awk -F= '$1=="width" {print $2}' <<< "$VIDEO_INFO")
+SOURCE_HEIGHT=$(awk -F= '$1=="height" {print $2}' <<< "$VIDEO_INFO")
+SOURCE_BITRATE=$(awk -F= '$1=="bit_rate" {print $2}' <<< "$VIDEO_INFO")
+
+[[ $SOURCE_WIDTH =~ ^[0-9]+$ ]] ||
+    die "Could not determine input video width."
+
+[[ $SOURCE_HEIGHT =~ ^[0-9]+$ ]] ||
+    die "Could not determine input video height."
+
+# Fall back to total container bitrate if stream bitrate is absent.
+# This includes audio and container overhead, so it is approximate.
+if [[ ! $SOURCE_BITRATE =~ ^[0-9]+$ ]] ||
+   (( SOURCE_BITRATE <= 0 )); then
+
+    SOURCE_BITRATE=$(
+        awk -v bytes="$ORIGINAL_BYTES" -v duration="$DURATION" \
+            'BEGIN { printf "%.0f", bytes * 8 / duration }'
+    )
+fi
+
+AUTO_CRF=$(estimate_crf \
+    "$SOURCE_BITRATE" "$SOURCE_WIDTH" "$SOURCE_HEIGHT")
+
+# The first stage must have a defined upper limit.
+# If the estimated CRF is higher than the normal initial limit,
+# start at the estimate and use it as the initial-stage limit.
+INITIAL_STAGE_MAX=$CRF_INITIAL_MAX
+
+if (( AUTO_CRF > INITIAL_STAGE_MAX )); then
+    INITIAL_STAGE_MAX=$AUTO_CRF
+fi
+
+info "Input:        $INPUT"
+info "Codec:        $SOURCE_CODEC"
+info "Resolution:   ${SOURCE_WIDTH}x${SOURCE_HEIGHT}"
+info "Duration:     ${DURATION}s"
+info "Input size:   $(numfmt --to=iec-i --suffix=B "$ORIGINAL_BYTES")"
+info "Input bitrate: $((SOURCE_BITRATE / 1000)) kbps (approximate)"
+info "Estimated starting CRF: $AUTO_CRF"
+info "Initial CRF limit: $INITIAL_STAGE_MAX"
+info "Target size:  $(numfmt --to=iec-i --suffix=B "$TARGET_BYTES")"
+info "Audio:        $([[ $KEEP_AUDIO == 1 ]] && echo kept || echo removed)"
+info "Best quality: $([[ $BEST_QUALITY == 1 ]] && echo enabled || echo disabled)"
+info "Max attempts: $([[ $MAX_ATTEMPTS == 0 ]] && echo unlimited || echo "$MAX_ATTEMPTS")"
+info "Output:       $OUTPUT"
+
+# ---------------------------------------------------------
+# Temporary workspace
+# ---------------------------------------------------------
+
+WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/vidshrink.XXXXXXXX")
+
+CURRENT_PID=""
+
+cleanup() {
+    if [[ -n $CURRENT_PID ]] &&
+       kill -0 "$CURRENT_PID" 2>/dev/null; then
+        kill -TERM "$CURRENT_PID" 2>/dev/null || true
+        wait "$CURRENT_PID" 2>/dev/null || true
+    fi
+
+    rm -rf -- "$WORKDIR"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+CANDIDATE="$WORKDIR/candidate.mp4"
+BEST_FIT="$WORKDIR/best_fit.mp4"
+SMALLEST="$WORKDIR/smallest.mp4"
+PROGRESS="$WORKDIR/progress.txt"
+LOG="$WORKDIR/ffmpeg.log"
+
+ATTEMPT=0
+BEST_FIT_BYTES=0
+SMALLEST_BYTES=0
+STOP_SEARCH=0
+
+# ---------------------------------------------------------
+# Perform one conversion
+# ---------------------------------------------------------
+
+encode() {
+    local scale=$1
+    local crf=$2
+    local elapsed_us
+    local percent
+    local current_bytes
+    local rc
+
+    ATTEMPT=$((ATTEMPT + 1))
+
+    rm -f -- "$CANDIDATE" "$PROGRESS" "$LOG"
+    : > "$PROGRESS"
+
+    printf '\n'
+    info "Attempt $ATTEMPT | Scale: ${scale}x | CRF: $crf"
+    printf '  '
+
+    local -a cmd=(
+        ffmpeg
+        -hide_banner
+        -nostdin
+        -y
+        -loglevel error
+        -i "$INPUT"
+    )
+
+    if [[ $scale != "1" ]]; then
+        cmd+=(
+            -vf
+            "scale=w='max(2,trunc(iw*${scale}/2)*2)':h='max(2,trunc(ih*${scale}/2)*2)'"
+        )
+    fi
+
+    cmd+=(
+        -c:v libx264
+        -preset "$PRESET"
+        -crf "$crf"
+    )
+
+    if (( KEEP_AUDIO )); then
+        cmd+=(-c:a aac -b:a 128k)
+    else
+        cmd+=(-an)
+    fi
+
+    cmd+=(
+        -movflags +faststart
+        -progress "$PROGRESS"
+        -nostats
+        "$CANDIDATE"
+    )
+
+    "${cmd[@]}" 2>"$LOG" &
+    CURRENT_PID=$!
+
+    while kill -0 "$CURRENT_PID" 2>/dev/null; do
+        elapsed_us=$(
+            awk -F= '
+                $1 == "out_time_us" { value = $2 }
+                END {
+                    if (value != "") print value
+                    else print 0
+                }
+            ' "$PROGRESS" 2>/dev/null
+        )
+
+        [[ $elapsed_us =~ ^[0-9]+$ ]] || elapsed_us=0
+
+        percent=$((elapsed_us * 100 / DURATION_US))
+        (( percent > 100 )) && percent=100
+
+        draw_progress "$percent"
+        sleep 0.15
+    done
+
+    if wait "$CURRENT_PID"; then
+        rc=0
+    else
+        rc=$?
+    fi
+
+    CURRENT_PID=""
+
+    draw_progress 100
+    printf '\n'
+
+    if (( rc != 0 )) || [[ ! -s $CANDIDATE ]]; then
+        warn "Conversion failed."
+
+        if [[ -s $LOG ]]; then
+            tail -n 8 "$LOG" >&2
+        fi
+
+        return 1
+    fi
+
+    current_bytes=$(stat -c '%s' -- "$CANDIDATE")
+
+    printf '  Result: %s\n' \
+        "$(numfmt --to=iec-i --suffix=B "$current_bytes")"
+
+    # Keep the smallest candidate as a fallback.
+    if (( SMALLEST_BYTES == 0 || current_bytes < SMALLEST_BYTES )); then
+        cp -- "$CANDIDATE" "$SMALLEST"
+        SMALLEST_BYTES=$current_bytes
+    fi
+
+    if (( current_bytes <= TARGET_BYTES )); then
+        # Retain the first candidate that meets the target.
+        # Attempts are ordered by the configured quality priority.
+        if (( BEST_FIT_BYTES == 0 )); then
+            cp -- "$CANDIDATE" "$BEST_FIT"
+            BEST_FIT_BYTES=$current_bytes
+
+            info "Found a candidate that meets the target."
+
+            if (( ! BEST_QUALITY )); then
+                cp -- "$BEST_FIT" "$OUTPUT"
+
+                printf '  Output: %s\n' "$OUTPUT"
+                printf '  Size:   %s\n' \
+                    "$(numfmt --to=iec-i --suffix=B "$BEST_FIT_BYTES")"
+
+                STOP_SEARCH=1
+            fi
+        fi
+    fi
+
+    return 0
+}
+
+# ---------------------------------------------------------
+# Attempt scheduler
+# ---------------------------------------------------------
+
+run_attempt() {
+    local scale=$1
+    local crf=$2
+
+    # Stop immediately when the target has been reached.
+    (( STOP_SEARCH )) && return 0
+
+    # Enforce the attempt limit before launching another encode.
+    if (( MAX_ATTEMPTS > 0 && ATTEMPT >= MAX_ATTEMPTS )); then
+        STOP_SEARCH=1
+        info "Maximum number of attempts reached."
+        return 0
+    fi
+
+    encode "$scale" "$crf" || warn "Attempt failed; continuing."
+}
+
+# ---------------------------------------------------------
+# Compression sequence
+# ---------------------------------------------------------
+
+# Stage 1: Original resolution.
+info "Stage 1: Original resolution"
+
+for ((crf = AUTO_CRF; crf <= INITIAL_STAGE_MAX; crf += CRF_STEP)); do
+    run_attempt "1" "$crf"
+    (( STOP_SEARCH )) && break
+done
+
+# Stage 2: Three-quarter resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 2: Three-quarter resolution"
+    run_attempt "0.75" "$INITIAL_STAGE_MAX"
+fi
+
+# Stage 3: Half resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 3: Half resolution"
+    run_attempt "0.5" "$INITIAL_STAGE_MAX"
+fi
+
+# Stage 4: Increase CRF at half resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 4: Increasing CRF at half resolution"
+
+    for ((crf = INITIAL_STAGE_MAX + CRF_STEP; crf <= 36; crf += CRF_STEP)); do
+        run_attempt "0.5" "$crf"
+        (( STOP_SEARCH )) && break
+    done
+fi
+
+# Stage 5: Quarter resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 5: Quarter resolution"
+    run_attempt "0.25" "36"
+fi
+
+# Stage 6: Increase CRF at quarter resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 6: Increasing CRF at quarter resolution"
+
+    for ((crf = 36 + CRF_STEP; crf <= CRF_ABSOLUTE_MAX; crf += CRF_STEP)); do
+        run_attempt "0.25" "$crf"
+        (( STOP_SEARCH )) && break
+    done
+fi
+
+# Stage 7: One-sixth resolution.
+if (( ! STOP_SEARCH )); then
+    info "Stage 7: One-sixth resolution"
+    run_attempt "0.1667" "$CRF_ABSOLUTE_MAX"
+fi
+
+# ---------------------------------------------------------
+# Final result
+# ---------------------------------------------------------
+
+if (( BEST_FIT_BYTES > 0 )); then
+    # BEST_FIT holds the first successful candidate.
+    cp -- "$BEST_FIT" "$OUTPUT"
+
+    info "Compression completed successfully."
+
+    printf '  Output:   %s\n' "$OUTPUT"
+    printf '  Size:     %s\n' \
+        "$(numfmt --to=iec-i --suffix=B "$BEST_FIT_BYTES")"
+    printf '  Target:   %s\n' \
+        "$(numfmt --to=iec-i --suffix=B "$TARGET_BYTES")"
+    printf '  Attempts: %s\n' "$ATTEMPT"
+
+    if (( BEST_QUALITY )); then
+        printf '  Mode:     Best quality among tested settings\n'
+    fi
+
+    exit 0
+fi
+
+if (( SMALLEST_BYTES > 0 )); then
+    cp -- "$SMALLEST" "$OUTPUT"
+
+    warn "No candidate met the target size."
+
+    printf '  Smallest: %s\n' \
+        "$(numfmt --to=iec-i --suffix=B "$SMALLEST_BYTES")"
+    printf '  Target:   %s\n' \
+        "$(numfmt --to=iec-i --suffix=B "$TARGET_BYTES")"
+    printf '  Fallback: %s\n' "$OUTPUT"
+    printf '  Attempts: %s\n' "$ATTEMPT"
+
+    exit 1
+fi
+
+die "All conversion attempts failed."
