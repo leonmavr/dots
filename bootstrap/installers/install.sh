@@ -883,7 +883,7 @@ if ((${#R_KIND[@]} == 0)); then
     exit 1
 fi
 
-if ((interactive && !ASSUME_YES)); then
+if ((interactive && !ASSUME_YES && !DRY_RUN)); then
     run_ui
 fi
 

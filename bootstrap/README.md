@@ -31,6 +31,37 @@ Installers only place binaries in `~/.local/bin`. Shell startup lines
 (`PATH`, fzf/zoxide hooks) are owned solely by `post_install.sh`, so the
 individual installers never touch `~/.bashrc`.
 
+### Verifying an installation
+
+`verify.sh` checks the result of a bootstrap: every installer binary is in
+`~/.local/bin`, Neovim and its plugins are present, the Bash prompt shows the
+user, path and git branch, and the post-install files and `~/.bashrc` lines
+exist.
+
+```bash
+bash bootstrap/verify.sh                    # normal check
+bash bootstrap/verify.sh --strict-bin-dir   # fresh-machine check
+```
+
+Without `--strict-bin-dir`, unrelated executables already in `~/.local/bin`
+(such as `claude`, `bazel`, `uv`, ...) are summarized, not listed, and a tool
+that the system already provides is reported as skipped. This makes the script
+usable on a daily machine.
+
+`--strict-bin-dir` is meant for a fresh machine: every installer binary must
+exist in `~/.local/bin` (a system copy does not count), and any executable no
+installer provides is an error.
+
+The same checks run in CI (`.github/workflows/bootstrap.yml`) on a fresh
+GitHub-hosted Ubuntu 24.04 VM, not in Docker. Each run creates a fresh `HOME`
+and a minimal `PATH` that hides tools preinstalled on the runner (jq,
+shellcheck, ninja, ...), so `install.sh --yes` installs everything exactly as
+it would on a bare machine. The workflow then runs the install a second time
+to catch duplicated `~/.bashrc` lines, installs the Neovim plugins headlessly
+(packer does this on the first `nvim` launch), and runs
+`verify.sh --strict-bin-dir`. A monthly run catches pinned downloads that
+disappear.
+
 ### Other tools
 
 Some tools have no binary publicly availabe. You will need to install them

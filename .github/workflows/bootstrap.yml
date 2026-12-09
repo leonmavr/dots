@@ -1,0 +1,126 @@
+name: Bootstrap
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Catch pinned releases that disappear or upstream install scripts that break.
+    - cron: '17 4 1 * *'
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-machine:
+    name: Fresh Ubuntu bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install runtime libraries
+        # The installers only copy binaries, but a few of them run the result
+        # to print its version. dunst needs the GTK/X11/Wayland libraries and
+        # the Hotspot AppImage needs FUSE.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fuse3 \
+            libcairo2 \
+            libfuse2t64 \
+            libgdk-pixbuf-2.0-0 \
+            libglib2.0-0 \
+            libpango-1.0-0 \
+            libpangocairo-1.0-0 \
+            libwayland-client0 \
+            libwayland-cursor0 \
+            libx11-6 \
+            libxext6 \
+            libxinerama1 \
+            libxrandr2 \
+            libxss1
+
+      - name: Prepare a fresh home and a minimal PATH
+        # The runner image ships tools such as jq, shellcheck and ninja. The
+        # installers skip anything already on PATH, so hide every binary they
+        # provide. Together with a fresh HOME this makes the install behave
+        # like a bare machine instead of the runner image.
+        #
+        # Keep this list in sync with the binaries produced by the installers.
+        run: |
+          excluded='calcure chafa delta deno dunst dunstctl dunstify dust eza fd fdfind fzf hotspot jq just ninja nvim ranger rifle rg shellcheck sxiv watchexec yt-dlp zoxide'
+          shim="$RUNNER_TEMP/minbin"
+          mkdir -p "$shim"
+          for dir in /usr/bin /bin; do
+            for path in "$dir"/*; do
+              [ -e "$path" ] || continue
+              name=${path##*/}
+              case " $excluded " in
+                *" $name "*) continue ;;
+              esac
+              [ -e "$shim/$name" ] || ln -s "$path" "$shim/$name"
+            done
+          done
+
+          fresh_home="$RUNNER_TEMP/dots-home"
+          mkdir -p "$fresh_home"
+          echo "MINIMAL_PATH=$shim" >> "$GITHUB_ENV"
+          echo "DOTS_HOME=$fresh_home" >> "$GITHUB_ENV"
+
+      - name: Check shell syntax
+        run: |
+          for script in \
+            bootstrap/bootstrap.sh \
+            bootstrap/verify.sh \
+            bootstrap/installers/*.sh \
+            bootstrap/installers/post_install/*.sh; do
+            bash -n "$script"
+          done
+
+      - name: Preview the bootstrap plan
+        env:
+          DOTS_DIR: ${{ github.workspace }}
+          DOTS_SKIP_UPDATE: '1'
+        run: |
+          export HOME="$DOTS_HOME"
+          export PATH="$MINIMAL_PATH"
+          bash bootstrap/bootstrap.sh --dry-run
+
+      - name: Bootstrap the dotfiles
+        run: |
+          export HOME="$DOTS_HOME"
+          export PATH="$MINIMAL_PATH"
+          bash bootstrap/installers/install.sh --yes
+
+      - name: Re-run the bootstrap
+        # The second run only applies post-install again; it must not duplicate
+        # the managed ~/.bashrc lines.
+        run: |
+          export HOME="$DOTS_HOME"
+          export PATH="$MINIMAL_PATH"
+          bash bootstrap/installers/install.sh --yes
+
+      - name: Install Neovim plugins
+        run: |
+          export HOME="$DOTS_HOME"
+          export PATH="$HOME/.local/bin:$PATH"
+
+          # The first launch clones packer.nvim. The config reports missing
+          # plugins at this point, which is expected before the sync.
+          nvim --headless '+qa!' || true
+
+          timeout 900 nvim --headless \
+            -c 'autocmd User PackerComplete quitall' \
+            -c 'PackerSync'
+
+      - name: Verify the environment
+        # Use the normal PATH here: strict mode must fail if an installer did
+        # not put its binary into the fresh HOME, even when the runner ships a
+        # system copy.
+        run: |
+          export HOME="$DOTS_HOME"
+          bash bootstrap/verify.sh --strict-bin-dir

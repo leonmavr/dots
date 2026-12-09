@@ -53,6 +53,22 @@ fi
 
 mkdir -p "$BASH_DIR"
 
+### Copy Bash configuration files
+
+for file in bash_aliases bash_history_cfg bash_prompt bash_shopt; do
+    source_file="$SCRIPT_DIR/../../../.bash/$file"
+
+    if [[ ! -f "$source_file" ]]; then
+        echo "Bash config not found:"
+        echo "  $source_file" >&2
+        exit 1
+    fi
+
+    install -m 644 "$source_file" "$BASH_DIR/$file"
+    echo "Installed Bash config:"
+    echo "  $BASH_DIR/$file"
+done
+
 ### Copy fzf configuration
 
 if [[ ! -f "$FZF_CONFIG_SOURCE" ]]; then
