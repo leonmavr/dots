@@ -25,15 +25,18 @@ jobs:
       - name: Install runtime libraries
         # The installers only copy binaries, but a few of them run the result
         # to print its version. dunst needs the GTK/X11/Wayland libraries and
-        # the Hotspot AppImage needs FUSE.
+        # the Hotspot AppImage needs FUSE and the OpenGL libraries.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             fuse3 \
             libcairo2 \
+            libegl1 \
             libfuse2t64 \
             libgdk-pixbuf-2.0-0 \
             libglib2.0-0 \
+            libglx0 \
+            libopengl0 \
             libpango-1.0-0 \
             libpangocairo-1.0-0 \
             libwayland-client0 \
