@@ -62,6 +62,41 @@ to catch duplicated `~/.bashrc` lines, installs the Neovim plugins headlessly
 `verify.sh --strict-bin-dir`. A monthly run catches pinned downloads that
 disappear.
 
+### Runtime libraries
+
+The installers only copy binaries. A few installed programs need host
+libraries that a desktop normally has but a minimal or server system may not:
+
+* `dunst` needs the GTK, X11 and Wayland libraries.
+* The `hotspot` AppImage needs FUSE plus the OpenGL loader libraries
+  (`libOpenGL`, `libGLX`, `libEGL`). AppImages do not bundle these because
+  they come from the host's graphics stack.
+
+Ubuntu/Debian:
+
+```bash
+sudo apt-get install -y \
+    libcairo2 libglib2.0-0 libpango-1.0-0 libpangocairo-1.0-0 \
+    libgdk-pixbuf-2.0-0 libwayland-client0 libwayland-cursor0 \
+    libx11-6 libxext6 libxinerama1 libxrandr2 libxss1 \
+    fuse3 libfuse2t64 libegl1 libglx0 libopengl0
+```
+
+On Ubuntu 22.04 and older, use `libfuse2` instead of `libfuse2t64`.
+
+Arch:
+
+```bash
+sudo pacman -S --needed \
+    cairo glib2 pango gdk-pixbuf2 wayland \
+    libx11 libxext libxinerama libxrandr libxss \
+    fuse2 fuse3 libglvnd
+```
+
+`libglvnd` is Arch's equivalent of the `libegl1`/`libglx0`/`libopengl0`
+split on Ubuntu. The CI workflow installs the Ubuntu set before running the
+installers.
+
 ### Other tools
 
 Some tools have no binary publicly availabe. You will need to install them
