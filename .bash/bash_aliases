@@ -202,15 +202,40 @@ if command -v yt-dlp >/dev/null 2>&1; then
     alias yt='yt-dlp --user-agent "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"'
 fi
 
+# Remove the previous alias before parsing the function definition on reload.
+unalias fzf 2>/dev/null || :
+
 if command -v fzf >/dev/null 2>&1; then
-    # fzf can switch between folders/files and copies selection to clipboard
+    # fzf can switch between folders/files, copies the selection, and opens code files
     # Credits for Ctr+A/D: https://github.com/junegunn/fzf/blob/master/ADVANCED.md, the rest are mine
-    alias fzf="find * |\
-        fzf --prompt 'All> ' --header 'CTRL-D: Directories / CTRL-F: Files' --bind 'ctrl-d:change-prompt(Directories> )+reload(find * -type d)' --bind 'ctrl-f:change-prompt(Files> )+reload(find * -type f)'|\
-            sed 's/.*/\"&\"/g' |\
-            xargs -r realpath |\
-            tr -d \"\n\" |\
-            xclip -selection c -i"
+    fzf() {
+        local selected filepath filename extension editor
+
+        selected=$(find * | command fzf \
+            --prompt 'All> ' \
+            --header 'CTRL-D: Directories / CTRL-F: Files' \
+            --bind 'ctrl-d:change-prompt(Directories> )+reload(find * -type d)' \
+            --bind 'ctrl-f:change-prompt(Files> )+reload(find * -type f)') || return
+        [[ -n $selected ]] || return 0
+
+        filepath=$(realpath -- "$selected") || return
+        printf '%s' "$filepath" | xclip -selection c -i || return
+
+        if [[ -f $filepath ]]; then
+            filename=${filepath##*/}
+            extension=${filename##*.}
+            editor=${EDITOR:-vi}
+
+            case ${extension,,} in
+                c | cc | cpp | cxx | h | hh | hpp | hxx | lua | sh | bash | \
+                js | jsx | mjs | cjs | ts | tsx | html | htm | css | scss | \
+                py | rs | go | java | kt | swift | rb | php | json | yaml | \
+                yml | toml | xml | bat | tex | ini | txt)
+                    "$editor" "$filepath"
+                    ;;
+            esac
+        fi
+    }
 fi
 
 
