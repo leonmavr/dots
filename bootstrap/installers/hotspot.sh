@@ -19,43 +19,15 @@ case "$(detect_arch)" in
         ;;
 esac
 
-command -v python3 >/dev/null || {
-    echo "python3 is required." >&2
-    exit 1
-}
-
 echo "Installing Hotspot v${VERSION}..."
 
 mkdir -p "$BIN_DIR"
 make_tmp_dir
 
-release_json="$TMP_DIR/release.json"
 appimage="$TMP_DIR/hotspot.AppImage"
+asset_url="https://github.com/KDAB/hotspot/releases/download/v${VERSION}/hotspot-v${VERSION}-${ASSET_ARCH}.AppImage"
 
-fetch \
-    "https://api.github.com/repos/KDAB/hotspot/releases/tags/v${VERSION}" \
-    "$release_json"
-
-asset_url="$(
-    python3 - "$release_json" "$ASSET_ARCH" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as f:
-    release = json.load(f)
-
-arch = sys.argv[2]
-
-for asset in release.get("assets", []):
-    name = asset["name"]
-    if name.endswith(".AppImage") and arch in name:
-        print(asset["browser_download_url"])
-        break
-else:
-    sys.exit("No matching AppImage found in GitHub release.")
-PY
-)" || exit 1
-
+echo "Downloading: $asset_url"
 fetch "$asset_url" "$appimage"
 
 chmod +x "$appimage"
