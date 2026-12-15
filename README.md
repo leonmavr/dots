@@ -53,10 +53,9 @@ cd dots
 #### Bootstrap
 
 The `bootstrap/` directory contains installers for little programs I commonly use.
-No `sudo` is required - pre-built versions go to `~/.local/bin` and the
-post-installer owns `PATH` plus the fzf/zoxide shell hooks.
-
-The interactive installer lets you choose what to install:
+It will save them as binaries in `~/.local/bin` and add it to `PATH` to make them
+directly available. Then yon can either run the interactive installer to choose
+what to install or install everything without being prompted:
 
 ```bash
 bash bootstrap/installers/install.sh
@@ -65,23 +64,19 @@ bash bootstrap/installers/install.sh --dry-run   # show the plan only
 
 ###### ⚠ SELECTING ROWS THAT ALREADY EXIST (e.g. a `~/.config/<name>`) WILL OVERWRITE YOUR LOCAL CONFIG! RUN IT RESPONSIBLY. ⚠
 
-Non-interactively (installs everything that is missing):
-
 ```bash
-bash bootstrap/installers/install.sh --yes
+bash bootstrap/installers/install.sh --yes # <- non-interactive, be careful!
 ```
 
 Before changing anything, a real install run mirrors the modified files/directories to
-`/tmp/dots-backup-<uid>`. If you dislike the result:
+`/tmp/dots-backup-<uid>`. If you dislike the result you can revent to previous
+insall:
 
 ```bash
 bash bootstrap/installers/install.sh --revert
 ```
 
-Revert undoes the most recent install run; the backup is replaced on the next
-run. Binaries already placed in `~/.local/bin` are left alone.
-
-Or bootstrap a fresh machine with one command (clones into `~/.local/share/dots`):
+#### One-line installation
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/leonmavr/dots/master/bootstrap/bootstrap.sh | bash
