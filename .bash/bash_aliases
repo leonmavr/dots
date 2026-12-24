@@ -209,6 +209,13 @@ if command -v fzf >/dev/null 2>&1; then
     # fzf can switch between folders/files, copies the selection, and opens code files
     # Credits for Ctr+A/D: https://github.com/junegunn/fzf/blob/master/ADVANCED.md, the rest are mine
     fzf() {
+        # Callers such as the Ctrl+R/Ctrl+T widgets pass arguments or use pipes.
+        # They need the real fzf, not the file picker.
+        if (( $# )) || [[ ! -t 0 || ! -t 1 ]]; then
+            command fzf "$@"
+            return
+        fi
+
         local selected filepath filename extension editor
 
         selected=$(find * | command fzf \
